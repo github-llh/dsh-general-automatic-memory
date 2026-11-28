@@ -83,9 +83,12 @@ export function renderIndex(entries: Entry[], limits: IndexLimits = INDEX_LIMITS
     return text
   }
 
-  // 先按全量渲染，超预算再从最后一个分组开始整行裁剪（被裁数量写进头部，可观测不静默）
+  // 先按全量渲染，超预算再从最后一个分组开始整行裁剪（被裁数量写进头部，可观测不静默）。
+  // 旧实现给 60 次上限：条目一多就裁不完，最后直接落到"只剩一行提示"的兜底，
+  // 而 overBudget 又只看裁剪后的行数，于是用户既看不到索引也看不到告警。
   let omittedTotal = 0
-  for (let attempt = 0; attempt < 60; attempt++) {
+  const maxAttempts = active.length + GROUP_ORDER.length + groups.length + 16
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const body = groups
       .map((g) => {
         const shown = g.rows.slice(0, g.rows.length - g.omitted)

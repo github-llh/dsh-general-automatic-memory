@@ -569,12 +569,18 @@ export class MemoryService {
         bytes: indexBytes,
         maxLines: INDEX_LIMITS.maxLines,
         maxBytes: INDEX_LIMITS.maxBytes,
-        overBudget: lines > INDEX_LIMITS.maxLines || indexBytes > INDEX_LIMITS.maxBytes,
+        overBudget: lines > INDEX_LIMITS.maxLines || indexBytes > INDEX_LIMITS.maxBytes || this.indexOmitted() > 0,
       },
       recall: structuredClone(this.recall),
       alerts: this.buildAlerts(),
     }
   }
+  /** 头部注释里的 omitted 数：>0 表示 INDEX 因预算被裁过，内容已不完整 */
+  private indexOmitted(): number {
+    const match = /omitted:\s*(\d+)/.exec(this.indexText)
+    return match ? Number(match[1]) : 0
+  }
+
   private buildAlerts(): Alert[] {
     const alerts: Alert[] = []
     for (const failure of this.registrationFailures) {
@@ -587,8 +593,16 @@ export class MemoryService {
       alerts.push({ level: 'error', code: 'entry-invalid', message: `${issue.rel}: ${issue.message}` })
     }
     const lines = lineCount(this.indexText)
+    const omitted = this.indexOmitted()
     if (lines > INDEX_LIMITS.maxLines || Buffer.byteLength(this.indexText, 'utf8') > INDEX_LIMITS.maxBytes) {
       alerts.push({ level: 'warn', code: 'index-over-budget', message: `INDEX.md ${lines} lines exceeds ${INDEX_LIMITS.maxLines}; run consolidation` })
+    } else if (omitted > 0) {
+      // 裁剪后行数达标，但目录已经不完整——这正是"该记的想不起来"的温床
+      alerts.push({
+        level: 'warn',
+        code: 'index-truncated',
+        message: `INDEX.md lists ${this.entries.length - omitted}/${this.entries.length} entries (${omitted} omitted to stay within ${INDEX_LIMITS.maxLines} lines); run consolidation`,
+      })
     }
     if (this.recall.lastShare > this.config.budget.maxShareOfRequest) {
       alerts.push({

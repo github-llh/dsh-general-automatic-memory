@@ -4,12 +4,14 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DEFAULT_CONFIG } from '../src/config.js'
 import { MemoryService } from '../src/host/api.js'
+import { renderIndex, lineCount } from '../src/host/catalog.js'
 import { curate } from '../src/host/curator.js'
 import { gateCandidate } from '../src/host/ingest/gate.js'
 import { computeHeat } from '../src/host/model.js'
 import { renderAlwaysLayer, renderCatalogLayer, Throttle } from '../src/host/recall.js'
 import { assertSnapshotLabel, diffSnapshots } from '../src/host/snapshot.js'
 import type { Candidate } from '../src/host/ingest/extract.js'
+import type { Entry } from '../src/host/model.js'
 import { removeDir } from './support.js'
 
 let root: string
@@ -160,5 +162,37 @@ describe('回归：门控不误杀、判定要落盘', () => {
     })
     const read = await api.read(entry.meta.id)
     expect(read?.meta.privacy.shareable).toBe('team')
+  })
+})
+
+describe('回归：INDEX 超预算时收敛而不是塌成一行提示', () => {
+  const entry = (i: number): Entry => ({
+    meta: {
+      id: `m_${String(i).padStart(26, '0')}`,
+      kind: 'project',
+      title: `条目 ${i}`,
+      summary: `摘要 ${i}：这是一段足够长的说明，用来把索引撑到预算之外。`,
+      scope: 'global',
+      tags: [],
+      entities: [],
+      activation: 'on_demand',
+      globs: [],
+      confidence: 'high',
+      provenance: { source: 'user-stated', createdAt: '2026-01-01T00:00:00Z', createdBy: 'test' },
+      temporal: { observedAt: '2026-01-01', validFrom: '2026-01-01', invalidatedAt: null, supersededBy: null, expiresAt: null },
+      stats: { revisions: 1, hits: 0, lastUsedAt: null, heat: 0 },
+      links: { relates: [], derivedFrom: [], conflictsWith: [] },
+      privacy: { pii: false, sensitive: false, shareable: 'none' },
+      checksum: 'sha256:test',
+    },
+    body: '正文\n',
+    rel: `project/m_${String(i).padStart(26, '0')}.md`,
+  })
+
+  it('stays within the line budget and records how many entries were omitted', () => {
+    const text = renderIndex(Array.from({ length: 80 }, (_, i) => entry(i)), { maxLines: 30, maxBytes: 20_000 })
+    expect(lineCount(text)).toBeLessThanOrEqual(30)
+    expect(text).toMatch(/omitted:\s*[1-9]\d*/)
+    expect(text).toContain('memory_recall')
   })
 })
