@@ -479,7 +479,8 @@
     "zipImported": "Restored {n} files from zip",
     "rebuilt": "rebuilt",
     "unchanged": "unchanged",
-    "loadFailed": "Failed to load snapshots"
+    "loadFailed": "Failed to load snapshots",
+    "consolidateLocked": "Another instance is consolidating; nothing was changed"
   },
   "settings": {
     "hint": "Values come from the dsh profile (cordis.patch.yml). This view is read-only; edit in dsh Plugins / Settings.",

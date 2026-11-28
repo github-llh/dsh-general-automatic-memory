@@ -488,7 +488,8 @@ window.__ModuleLoader__.load({ id: "dsh-general-automatic-memory", factory: (req
 			"zipImported": "Restored {n} files from zip",
 			"rebuilt": "rebuilt",
 			"unchanged": "unchanged",
-			"loadFailed": "Failed to load snapshots"
+			"loadFailed": "Failed to load snapshots",
+			"consolidateLocked": "Another instance is consolidating; nothing was changed"
 		},
 		settings: {
 			"hint": "Values come from the dsh profile (cordis.patch.yml). This view is read-only; edit in dsh Plugins / Settings.",
@@ -1022,7 +1023,8 @@ window.__ModuleLoader__.load({ id: "dsh-general-automatic-memory", factory: (req
 			"zipImported": "已从 zip 恢复 {n} 个文件",
 			"rebuilt": "重建",
 			"unchanged": "未变",
-			"loadFailed": "加载快照失败"
+			"loadFailed": "加载快照失败",
+			"consolidateLocked": "另一个实例正在固化，本次未执行"
 		},
 		settings: {
 			"hint": "配置来自 dsh profile（cordis.patch.yml）。这里只读；修改请使用 dsh 的 Plugins / Settings 页。",
@@ -9379,6 +9381,10 @@ window.__ModuleLoader__.load({ id: "dsh-general-automatic-memory", factory: (req
 		const consolidate = () => {
 			setBusy("consolidate");
 			api.consolidate().then((result) => {
+				if (result.skipped === "locked") {
+					props.toast(t("recovery.consolidateLocked"), "warn");
+					return;
+				}
 				props.toast(`${t("recovery.consolidateDone")} · merged ${result.merged} · promoted ${result.promoted} · ${result.durationMs}ms`, "success");
 				props.onChanged();
 			}).catch((cause) => props.toast(cause.message, "danger")).finally(() => setBusy(null));

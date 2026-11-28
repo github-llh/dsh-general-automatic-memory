@@ -479,7 +479,8 @@
     "zipImported": "已从 zip 恢复 {n} 个文件",
     "rebuilt": "重建",
     "unchanged": "未变",
-    "loadFailed": "加载快照失败"
+    "loadFailed": "加载快照失败",
+    "consolidateLocked": "另一个实例正在固化，本次未执行"
   },
   "settings": {
     "hint": "配置来自 dsh profile（cordis.patch.yml）。这里只读；修改请使用 dsh 的 Plugins / Settings 页。",
