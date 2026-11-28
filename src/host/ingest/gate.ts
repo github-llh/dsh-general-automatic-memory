@@ -32,13 +32,22 @@ const PII_PATTERNS: RegExp[] = [
   /\b1[3-9]\d{9}\b/, // 中国手机号
   /\b\d{17}[\dXx]\b/, // 身份证
   /\b[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}\b/, // 邮箱
-  /\b(?:\d[ -]?){13,19}\b/, // 银行卡
+  // 银行卡：16–19 位、允许 4 位一组的分隔。旧实现 `(?:\d[ -]?){13,19}` 会把
+  // 版本号 / 时间戳之类的长数字串全标成 PII，导致正常记忆被排除出导出。
+  /\b(?:\d{4}[ -]?){3}\d{1,7}\b/,
   /\b(?:\d{1,3}\.){3}\d{1,3}\b/, // IP
 ]
 
+/**
+ * 敏感话题：**必须词级匹配**。
+ *
+ * 旧实现是裸子串 `/精神/`、`/诊断/`，于是"开源精神""匠人精神""技术诊断""gcd 诊断"
+ * 这类正常协作纪律会被整条静默拒绝。这里只保留明确指向个人隐私健康的完整词，
+ * 并且英文侧同样要求完整单词。
+ */
 const SENSITIVE_PATTERNS: RegExp[] = [
-  /(抑郁症|焦虑症|双相|精神|心理疾病|病史|诊断|用药|怀孕|流产|性取向|性生活|宗教|信仰|洗礼|政治立场|党派|选举|诉讼|判决|犯罪记录|未成年)/,
-  /(depress|anxiety|bipolar|diagnos|medication|pregnan|sexual|religio|political|law ?suit|conviction)/i,
+  /(抑郁症|焦虑症|双相障碍|双相情感障碍|精神疾病|精神病|心理疾病|心理健康诊断|精神科|病史|诊断书|处方药|用药记录|怀孕|孕期|流产|性取向|性生活|宗教信仰|洗礼|政治立场|党派|选举投票|诉讼|判决书|犯罪记录|未成年人)/,
+  /\b(depression|anxiety disorder|bipolar|diagnosis|diagnosed|medication|pregnan\w*|sexual orientation|religio\w*|political affiliation|law ?suit|conviction)\b/i,
 ]
 
 /** 密钥是硬拒绝：连审计里都不记内容，只记"拦了一次密钥写入" */

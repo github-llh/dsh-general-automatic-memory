@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import { hasExtension, resolveInRoot } from './files.js'
+import { assertRealInside, hasExtension, resolveInRoot } from './files.js'
 import { expandUserPath } from './paths.js'
 import { isoNow, type Entry } from './model.js'
 import { DIRS } from './paths.js'
@@ -196,16 +196,25 @@ export interface ZipImportResult {
 }
 
 /** 导入 zip：**不覆盖**已存在的文件（冲突留给导入器按条目决策，避免静默盖掉较新的记忆） */
+const ZIP_MAX_ENTRIES = 5000
+const ZIP_MAX_UNPACKED = 256 * 1024 * 1024
+
 export async function importZip(root: string, zipPath: string): Promise<ZipImportResult> {
   const buffer = await readFile(path.resolve(expandUserPath(zipPath)))
   const unzipped = unzipSync(new Uint8Array(buffer))
   let restored = 0
   let skipped = 0
+  let unpacked = 0
+  let seen = 0
   for (const [name, bytes] of Object.entries(unzipped)) {
+    if (++seen > ZIP_MAX_ENTRIES) throw new Error(`zip has more than ${ZIP_MAX_ENTRIES} entries`)
+    unpacked += bytes.byteLength
+    if (unpacked > ZIP_MAX_UNPACKED) throw new Error('zip expands beyond 256 MiB')
     if (!name.startsWith('memory/')) continue
     const rel = name.slice('memory/'.length)
     if (rel.split('/')[0] === 'snapshots' || rel.split('/')[0] === DIRS.cache) continue
     const abs = resolveInRoot(root, rel)
+    await assertRealInside(root, abs)
     const exists = await readFile(abs).then(
       () => true,
       () => false,

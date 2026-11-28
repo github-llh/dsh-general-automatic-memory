@@ -1,6 +1,6 @@
 {
   "name": "dsh-general-automatic-memory",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "dsh-exclusive memory hub: import every agent's memories and conversations, self-index, fixed token budget · 专属 dsh 的记忆中枢：收编各 agent 的记忆与会话",
   "type": "module",
   "icon": "icon.svg",
@@ -29,7 +29,7 @@
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.2.1-rc.2 <0.3.0"
+    "dsh": ">=0.2.1-rc.2 <1.0.0"
   },
   "scripts": {
     "build": "npm run build:host && npm run build:client && node scripts/normalize-build-output.mjs",

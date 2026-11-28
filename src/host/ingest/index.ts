@@ -9,8 +9,6 @@ import { extractWithLlm } from './llm-extract.js'
 import { PendingStore } from './pending.js'
 import { IngestQueue } from './queue.js'
 
-/** 同项目的长记忆抽取冷却（episode 不受限） */
-const COOLDOWN_MINUTES = 30
 const NO_PROJECT = '_global'
 
 export interface TurnInput {
@@ -99,7 +97,7 @@ export class Ingestor {
     }
 
     // 2) 冷却窗口内不再跑长记忆抽取
-    const gate = await this.queue.canRun(slug, COOLDOWN_MINUTES, now.getTime())
+    const gate = await this.queue.canRun(slug, this.config.ingest.cooldownMinutes, now.getTime())
     if (!gate.ok) return { ...result, skipped: gate.reason }
 
     // 3) 抽取：规则优先，一个都没抽到才考虑 LLM
@@ -174,12 +172,12 @@ export class Ingestor {
         await this.api.writeAudit('deny', { kind: scoped.kind, title: scoped.title, reason: 'manual-mode' })
         return { outcome: 'rejected', decision, reason: 'manual-mode' }
       }
-      const item = this.pending.add({ ...scoped, pii: verdict.pii, shareable: verdict.shareable } as Candidate, decision, project, now.getTime())
+      const item = this.pending.add({ ...scoped, pii: verdict.pii, shareable: verdict.shareable }, decision, project, now.getTime())
       await this.api.writeAudit('write', { kind: scoped.kind, decision: 'PENDING', pendingId: item.id, reason: decision.reason })
       return { outcome: 'pending', decision, reason: item.id }
     }
 
-    const outcome = await this.execute(decision, scoped, project, verdict.pii)
+    const outcome = await this.execute(decision, scoped, project, { pii: verdict.pii, shareable: verdict.shareable })
     return { outcome, decision, ...(decision.targetId ? { entryId: decision.targetId } : {}) }
   }
 
@@ -192,7 +190,7 @@ export class Ingestor {
       return { ok: true }
     }
     const candidate: Candidate = { ...item.candidate, ...(edited ?? {}) }
-    await this.execute(item.decision, withScope(candidate, item.project), item.project, false)
+    await this.execute(item.decision, withScope(candidate, item.project), item.project, { pii: item.candidate.pii ?? false, shareable: item.candidate.shareable ?? 'none' })
     await this.api.writeAudit('write', { kind: candidate.kind, decision: 'APPROVED', pendingId: id, rev: 1 })
     return { ok: true }
   }
@@ -210,9 +208,10 @@ export class Ingestor {
     decision: Decision,
     candidate: Candidate,
     project: string | undefined,
-    pii: boolean,
+    privacy: { pii: boolean; shareable: 'team' | 'none' },
   ): Promise<'added' | 'updated' | 'invalidated' | 'noop'> {
     const scope = candidate.scope ?? 'global'
+    const pii = privacy.pii
     const base = {
       kind: candidate.kind,
       title: candidate.title,
@@ -226,6 +225,9 @@ export class Ingestor {
       source: candidate.source,
       ...(candidate.importedFrom ? { importedFrom: candidate.importedFrom } : {}),
       createdBy: candidate.importedFrom ? 'import' : 'ingest',
+      // gate 的判定必须真正落盘：旧实现只把 shareable 塞进 pending 候选，
+      // 落盘条目却恒为 'none'，于是"可共享/不可共享"的分类等于没生效。
+      privacy: { pii, sensitive: false, shareable: privacy.shareable },
     }
 
     if (decision.kind === 'ADD') {
@@ -249,7 +251,7 @@ export class Ingestor {
       const entry = await this.api.create(base)
       if (pii) await this.markPii(entry.meta.id)
       await this.api.invalidate(decision.targetId, { reason: decision.reason, supersededBy: entry.meta.id })
-      await this.queue.noteWrite()
+      // 一次逻辑写入只计一次：旧实现连写两行，让每小时熔断阈值实际减半
       await this.queue.noteWrite()
       return 'invalidated'
     }

@@ -83,7 +83,7 @@ team                  ──→ 可进长期层，但标 `provenance.source: tea
 |---|---|---|
 | **密钥模式（硬拦截）** | 高熵字符串 + 已知前缀（`sk-`、`ghp_`、`AKIA`、`-----BEGIN`、`xoxb-`、JWT 三段式）+ 关键字（password/token/secret/api_key） | **拒绝写入**，只在审计里记"拦截了一次密钥写入"（不记内容） |
 | **PII 模式（标记）** | 手机号、身份证、邮箱、银行卡、IP、车牌、生日等正则 | 写 `privacy.pii: true`；**不进团队同步、不进仓库投影**；面板里黄色标记 |
-| **敏感话题（默认不记）** | 类别：健康/医疗、宗教信仰、性取向、政治立场、财务细节、司法记录、未成年人信息 | `privacy.sensitiveTopics: true`（默认）时**根本不生成条目**，审计记 `act:deny reason:sensitive-topic` |
+| **敏感话题（默认不记）** | 类别：健康/医疗、宗教信仰、性取向、政治立场、财务细节、司法记录、未成年人信息。**词级匹配**：`精神疾病`/`精神病`/`诊断书` 命中，`开源精神`/`技术诊断` 不命中 | `privacy.sensitiveTopics: true`（默认）时**根本不生成条目**，审计记 `act:deny reason:sensitive-topic` |
 
 **产品立场对齐 Claude**：Claude 的 sensitive-topics 设置在 Team/Enterprise **默认关闭记忆**，健康、信仰等类别不入库。「默认不记 + 显式开启」是当前最佳姿态，我们照做。
 
@@ -93,7 +93,7 @@ team                  ──→ 可进长期层，但标 `provenance.source: tea
 - `episode` 只存用户消息截断（200 字）+ 一行 outcome，**丢掉助手长回复**（可重新推导）
 - 审计日志**不含记忆正文**，只含 id 与字节数（避免审计成为第二份隐私副本）
 - 大体量外部内容用 `linkOnly` 指针而非拷贝（见 [06 §2.1](06-portability.md#21-纯链接模式保留前作最好的一个设计)）
-- 默认 `sharePii: false`，导出 `.gam.zip` 时默认排除 `pii: true` 与 `shareable: none`，并在 `gam.yaml` 里记录排除数量（**可观测，不静默**）
+- 导出 `.gam.zip` 时默认排除 `pii: true` 的条目（`shareable` 是团队同步/投影的开关，本机备份不按它过滤），并在 `gam.yaml` 里记录排除数量（**可观测，不静默**）
 
 ## 5. 可追责：全量审计
 
@@ -169,7 +169,7 @@ function guard(req, res, route) {
 |---|---|---|
 | `privacy.sensitiveTopics` | `true`（不记） | 对齐 Claude Team/Enterprise 默认 |
 | `privacy.piiScan` | `true` | 成本极低，收益极高 |
-| `privacy.sharePii` | `false` | 团队同步与仓库投影永不带 PII |
+
 | `ingest.writeMode` | `suggest` | 涉及用户身份与纪律的写入需要批准（对齐 Cursor Memories） |
 | `ingest.autoKinds` | `['episode','project']` | 长期层默认不自动写 |
 | `portability.projections` | 只开 `agentsMdPointer` + `skills` | 默认不往用户 git 仓库写任何东西 |

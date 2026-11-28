@@ -193,12 +193,16 @@ export function MemoryPanel(props: { t: Translate }): ReactNode {
       const target = event.target as HTMLElement | null
       const typing = target ? /^(input|textarea|select)$/i.test(target.tagName) || target.isContentEditable : false
       const mod = event.metaKey || event.ctrlKey
-      if (mod && event.key.toLowerCase() === 'k') {
+      // 只在记忆面板内部接管快捷键：window 上无条件 preventDefault 会抢走
+      // 宿主的 Cmd/Ctrl+K（命令面板）与 `/`（斜杠命令）。
+      const root = rootRef.current
+      const inside = root ? root.contains(event.target as Node | null) || root.contains(document.activeElement) : false
+      if (mod && event.key.toLowerCase() === 'k' && inside) {
         event.preventDefault()
         setPaletteOpen((open) => !open)
         return
       }
-      if (!mod && event.key === '/' && !typing && !event.altKey) {
+      if (!mod && event.key === '/' && !typing && !event.altKey && inside) {
         event.preventDefault()
         setPaletteOpen(true)
       }
@@ -2361,7 +2365,7 @@ const SETTINGS_GROUPS: Array<{ titleKey: string; hintKey?: string; keys: string[
   { titleKey: 'settings.groupCurator', keys: ['curator'] },
   { titleKey: 'settings.groupPortability', keys: ['portability'] },
   { titleKey: 'settings.groupPrivacy', keys: ['privacy'] },
-  { titleKey: 'settings.groupAdvanced', keys: ['toolSurface', 'advanced'] },
+  { titleKey: 'settings.groupAdvanced', keys: ['toolSurface'] },
 ]
 
 function SettingsView(props: CommonProps): ReactNode {
@@ -2763,9 +2767,11 @@ export function WriteConfirmCard(props: { t: Translate }): ReactNode {
         .catch(() => {})
     }
     load()
-    const timer = window.setInterval(load, 1800)
+    // 有提议时才高频轮询（15s 窗口内要能及时看到）；空闲时降到 30s 一次，
+    // 否则会话视图存在期间每小时约 2000 次请求，纯属空转。
+    const timer = window.setInterval(load, items.length > 0 ? 1800 : 30_000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [items.length])
 
   const item = items[0]
   if (!item) return null

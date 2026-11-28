@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { MemoryService } from '../api.js'
 import type { Ingestor } from '../ingest/index.js'
@@ -57,7 +57,20 @@ export function registerFeatures(
   // 默认 cwd 取最近一次会话的工作目录：项目级来源（Cursor rules、Cline、Copilot…）
   // 必须按用户的 workspace 扫，宿主进程的 cwd 是 dsh profile 目录，扫那里永远扫不到。
   const defaultCwd = (): string => deps.api.lastWorkspaceCwd() ?? process.cwd()
-  const workspaceCwd = (query: URLSearchParams): string => query.get('cwd') ?? defaultCwd()
+  /**
+   * 客户端可以传 `?cwd=`，但它只能是**已见过的真实工作区**：
+   * 否则同源脚本能让插件扫任意目录（例如 /etc、别人的 home）。
+   */
+  const workspaceCwd = (query: URLSearchParams): string => {
+    const requested = query.get('cwd')
+    if (!requested) return defaultCwd()
+    const known = deps.api.lastWorkspaceCwd()
+    if (!requested.startsWith('/') && !/^[a-zA-Z]:[\\/]/.test(requested)) return defaultCwd()
+    if (known && requested === known) return requested
+    // 允许"与已知工作区同一棵树"的路径（子目录），仍拒绝无关绝对路径
+    if (known && requested.startsWith(known.endsWith('/') ? known : `${known}/`)) return requested
+    return defaultCwd()
+  }
 
   route('import/sources', async (_req, res, query) => {
     const cwd = workspaceCwd(query)
@@ -250,6 +263,10 @@ export function registerFeatures(
       const body = (await readJson(req)) ?? {}
       const zipPath = String(body.path ?? '')
       if (!zipPath) return send(res, 400, { error: 'path is required' })
+      // zip 是外部输入：先看大小，避免把超大包读进内存（解压后还有条目上限）
+      const info = await stat(zipPath).catch(() => null)
+      if (!info || !info.isFile()) return send(res, 400, { error: 'zip not found' })
+      if (info.size > 64 * 1024 * 1024) return send(res, 413, { error: 'zip too large (max 64 MiB)' })
       const pre = await createSnapshot(deps.api.root, 'pre-zip-import')
       const result = await importZip(deps.api.root, zipPath)
       await deps.api.refresh()

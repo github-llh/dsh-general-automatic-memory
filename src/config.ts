@@ -5,8 +5,6 @@ import {
   CONFIDENCES,
   SCOPES,
   SHAREABLE,
-  SYNC_TRANSPORTS,
-  CONFLICT_POLICIES,
   TOOL_SURFACES,
   RETRIEVAL_BACKENDS,
   WRITE_MODES,
@@ -19,7 +17,9 @@ import {
  * schemastery 会把原始值转成 Schema.const（官方 README · Shorthand Syntax）。
  *
  * 键数上限是产品约束（见 docs/08 §4.1）：前作 @a9i5k4/dsh-auto-memory 有 159 键，
- * 结果是用户一个都不改。这里 38 键。
+ * 结果是用户一个都不改。这里只保留**有消费点**的键：删掉了早期版本里
+ * 白板预算、向量检索、定时固化、同步传输、审计保留期、快照保留数等 15 个
+ * 零引用键（v0.4.1）。settings UI 与 README 同步收窄。
  */
 export const DEFAULT_CONFIG: MemoryConfig = {
   memoryRoot: '',
@@ -29,56 +29,44 @@ export const DEFAULT_CONFIG: MemoryConfig = {
     recallChars: 1600,
     globChars: 1200,
     maxShareOfRequest: 0.03,
-    whiteboardChars: 1200,
   },
   inject: {
     enabled: true,
-    fullEvery: 20,
-    slimEvery: 8,
-    showTurnTail: false,
+    // 默认不节流：目录层每轮都完整给出，注入文本只在内容变化时改变，
+    // 这样 P4（逐字节幂等、保护前缀缓存）才真正成立。需要省 token 的用户
+    // 可以打开 throttle，代价是每 N 步重建一次前缀（docs/04 §6）。
+    throttle: false,
   },
   ingest: {
     // 「自动记忆」是产品默认姿态：先落盘、随时可撤销。suggest 留给需要先审批的用户。
     writeMode: 'auto',
     autoKinds: ['episode', 'project'],
     suggestTimeoutSec: 15,
-    llmExtract: true,
+    // LLM 兜底会消耗用户自己的模型额度，默认关闭；规则抽取覆盖绝大多数信号。
+    llmExtract: false,
     dailyLlmCalls: 8,
     burstThreshold: 10,
     requireEvidence: true,
+    cooldownMinutes: 30,
   },
   retrieval: {
     backend: 'auto',
-    vectorEnabled: false,
     gateThreshold: 0.35,
     recallLimit: 5,
   },
   curator: {
     enabled: true,
-    scheduleTime: '09:30',
-    consolidateEverySessions: 20,
-    promoteMinHits: 2,
     episodeTtlDays: 14,
     archiveAfterDays: 90,
   },
   portability: {
-    projections: { agentsMdPointer: true, skills: true },
-    importOnFirstRun: true,
-    syncTransport: 'none',
-    syncConflictPolicy: 'ask',
+    projections: { agentsMdPointer: false, skills: false },
   },
   privacy: {
     sensitiveTopics: true,
     piiScan: true,
-    sharePii: false,
-    auditKeepDays: 90,
   },
   toolSurface: 'standard',
-  advanced: {
-    snapshotKeep: 10,
-    indexRebuildOnStart: false,
-    shadowRetrieval: false,
-  },
 }
 
 export interface Config extends MemoryConfig {}
@@ -96,69 +84,47 @@ export const Config: Schema<MemoryConfig> = Schema.object({
     catalogChars: Schema.number().default(DEFAULT_CONFIG.budget.catalogChars).description('Hard cap of the L0 catalog layer, in characters'),
     recallChars: Schema.number().default(DEFAULT_CONFIG.budget.recallChars).description('Cap of a single memory_recall result'),
     globChars: Schema.number().default(DEFAULT_CONFIG.budget.globChars).description('Cap of glob-triggered dynamic injection'),
-    maxShareOfRequest: Schema.number().default(DEFAULT_CONFIG.budget.maxShareOfRequest).description('Memory injection share of the whole request'),
-    whiteboardChars: Schema.number().default(DEFAULT_CONFIG.budget.whiteboardChars),
+    maxShareOfRequest: Schema.number().default(DEFAULT_CONFIG.budget.maxShareOfRequest).description('Memory injection share of the whole request (display + alert threshold)'),
   }).default({ ...DEFAULT_CONFIG.budget }),
 
   inject: Schema.object({
     enabled: Schema.boolean().default(true),
-    fullEvery: Schema.number().default(20).description('Give the full catalog every N model requests'),
-    slimEvery: Schema.number().default(8).description('Minimum gap between two slim snapshots'),
-    showTurnTail: Schema.boolean().default(false).description('Show what was injected at the end of each turn'),
+    throttle: Schema.boolean().default(false).description('true = full catalog every N steps and a slim layer in between; costs a prefix-cache rebuild each switch'),
   }).default({ ...DEFAULT_CONFIG.inject }),
 
   ingest: Schema.object({
     writeMode: Schema.union(WRITE_MODES).default('auto').description('auto = write immediately and undo anytime; suggest = ask before writing persona/feedback/preference'),
     autoKinds: kindList,
     suggestTimeoutSec: Schema.number().default(15),
-    llmExtract: Schema.boolean().default(true),
+    llmExtract: Schema.boolean().default(false).description('false = rule extraction only; true spends the session model on fallback extraction'),
     dailyLlmCalls: Schema.number().default(8),
     burstThreshold: Schema.number().default(10).description('Writes per hour before auto-ingest is paused (poisoning guard)'),
     requireEvidence: Schema.boolean().default(true).description('Drop LLM candidates without a quoted evidence span'),
+    cooldownMinutes: Schema.number().default(30).description('Per-project cooldown between two long-term extraction runs'),
   }).default({ ...DEFAULT_CONFIG.ingest, autoKinds: [...DEFAULT_CONFIG.ingest.autoKinds] }),
 
   retrieval: Schema.object({
     backend: Schema.union(RETRIEVAL_BACKENDS).default('auto'),
-    vectorEnabled: Schema.boolean().default(false),
-    gateThreshold: Schema.number().default(0.35).description('Below this score nothing is injected; dropped candidates are audited'),
+    gateThreshold: Schema.number().default(0.35).description('Below this score nothing is returned as a hit; dropped candidates are audited'),
     recallLimit: Schema.number().default(5),
   }).default({ ...DEFAULT_CONFIG.retrieval }),
 
   curator: Schema.object({
-    enabled: Schema.boolean().default(true),
-    scheduleTime: Schema.string().default('09:30'),
-    consolidateEverySessions: Schema.number().default(20),
-    promoteMinHits: Schema.number().default(2),
+    enabled: Schema.boolean().default(true).description('Allow consolidation: merge near-duplicates, rewrite weak summaries, archive cold entries'),
     episodeTtlDays: Schema.number().default(14),
     archiveAfterDays: Schema.number().default(90),
   }).default({ ...DEFAULT_CONFIG.curator }),
 
   portability: Schema.object({
     projections: Schema.dict(Schema.boolean()).default({ ...DEFAULT_CONFIG.portability.projections }),
-    importOnFirstRun: Schema.boolean().default(true),
-    syncTransport: Schema.union(SYNC_TRANSPORTS).default('none'),
-    syncConflictPolicy: Schema.union(CONFLICT_POLICIES).default('ask'),
-  }).default({
-    projections: { ...DEFAULT_CONFIG.portability.projections },
-    importOnFirstRun: true,
-    syncTransport: 'none',
-    syncConflictPolicy: 'ask',
-  }),
+  }).default({ projections: { ...DEFAULT_CONFIG.portability.projections } }),
 
   privacy: Schema.object({
     sensitiveTopics: Schema.boolean().default(true).description('true = never write sensitive-topic memories'),
     piiScan: Schema.boolean().default(true),
-    sharePii: Schema.boolean().default(false),
-    auditKeepDays: Schema.number().default(90),
   }).default({ ...DEFAULT_CONFIG.privacy }),
 
   toolSurface: Schema.union(TOOL_SURFACES).default('standard').description('minimal = 3 tools, standard = 6'),
-
-  advanced: Schema.object({
-    snapshotKeep: Schema.number().default(10),
-    indexRebuildOnStart: Schema.boolean().default(false),
-    shadowRetrieval: Schema.boolean().default(false),
-  }).default({ ...DEFAULT_CONFIG.advanced }),
 })
 
 /** 供测试与 doctor 使用：确认默认值本身能通过 schema 校验 */

@@ -25,6 +25,9 @@ export interface Candidate {
   reason: string
   /** 导入来源的原始路径（写进 provenance.importedFrom） */
   importedFrom?: string
+  /** 门控判定：随候选一起流转，落盘时写进 privacy（见 gate.ts） */
+  pii?: boolean
+  shareable?: 'team' | 'none'
 }
 
 const MAX_TITLE = 40

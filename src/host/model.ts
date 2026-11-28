@@ -43,8 +43,6 @@ export const WRITE_MODES = ['auto', 'suggest', 'manual'] as const
 export type WriteMode = (typeof WRITE_MODES)[number]
 
 export const RETRIEVAL_BACKENDS = ['l0', 'l1', 'auto'] as const
-export const SYNC_TRANSPORTS = ['none', 'git', 'zip', 'remote'] as const
-export const CONFLICT_POLICIES = ['ask', 'prefer-local', 'prefer-remote'] as const
 export const TOOL_SURFACES = ['minimal', 'standard'] as const
 
 export const STATUS = ['active', 'invalidated', 'expired', 'archived'] as const
@@ -62,9 +60,8 @@ export interface MemoryConfig {
     recallChars: number
     globChars: number
     maxShareOfRequest: number
-    whiteboardChars: number
   }
-  inject: { enabled: boolean; fullEvery: number; slimEvery: number; showTurnTail: boolean }
+  inject: { enabled: boolean; throttle: boolean }
   ingest: {
     writeMode: WriteMode
     autoKinds: string[]
@@ -73,25 +70,19 @@ export interface MemoryConfig {
     dailyLlmCalls: number
     burstThreshold: number
     requireEvidence: boolean
+    cooldownMinutes: number
   }
-  retrieval: { backend: 'l0' | 'l1' | 'auto'; vectorEnabled: boolean; gateThreshold: number; recallLimit: number }
+  retrieval: { backend: 'l0' | 'l1' | 'auto'; gateThreshold: number; recallLimit: number }
   curator: {
     enabled: boolean
-    scheduleTime: string
-    consolidateEverySessions: number
-    promoteMinHits: number
     episodeTtlDays: number
     archiveAfterDays: number
   }
   portability: {
     projections: Record<string, boolean>
-    importOnFirstRun: boolean
-    syncTransport: 'none' | 'git' | 'zip' | 'remote'
-    syncConflictPolicy: 'ask' | 'prefer-local' | 'prefer-remote'
   }
-  privacy: { sensitiveTopics: boolean; piiScan: boolean; sharePii: boolean; auditKeepDays: number }
+  privacy: { sensitiveTopics: boolean; piiScan: boolean }
   toolSurface: 'minimal' | 'standard'
-  advanced: { snapshotKeep: number; indexRebuildOnStart: boolean; shadowRetrieval: boolean }
 }
 
 // ---------------------------------------------------------------------------

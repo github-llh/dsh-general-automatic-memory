@@ -59,6 +59,10 @@ export interface RecallStats {
   maxShare: number
 }
 
+/** 节流周期（仅在 config.inject.throttle=true 时生效）：每 8 步 full、其间 slim */
+const FULL_EVERY = 20
+const SLIM_EVERY = 8
+
 const EMPTY_RECALL: RecallStats = {
   inject: { events: 0, hits: 0, verbatim: 0, prefixBreaks: 0, zeroHit: 0, chars: 0, tokens: 0 },
   tool: { events: 0, hits: 0, zeroHit: 0, gated: 0 },
@@ -79,6 +83,8 @@ export class MemoryService {
   readonly snapshots = new SnapshotCache()
   readonly throttles = new Map<string, Throttle>()
   private indexText = ''
+  private ftsError: string | null = null
+  private registrationFailures: string[] = []
 
   constructor(
     readonly root: string,
@@ -113,8 +119,39 @@ export class MemoryService {
     this.persistRecallStatsSync()
   }
 
+  private batchDepth = 0
+  private batchDirty = false
+
+  /**
+   * 批量写：期间的 `refresh()` 只做标记，结束时统一重建一次派生索引。
+   *
+   * `create/update/merge/invalidate` 每次都全量 scan + 重写 INDEX/PROFILE/graph，
+   * curator 连续处理 N 条就是 O(N²)。批量窗口把这一步收敛成一次。
+   * 只用于"内部批量任务"（curator / 导入）；对话热路径逐条写入必须保持即时可见。
+   */
+  async batch<T>(run: () => Promise<T>): Promise<T> {
+    this.batchDepth++
+    try {
+      return await run()
+    } finally {
+      this.batchDepth--
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false
+        await this.refreshNow()
+      }
+    }
+  }
+
   /** 重新扫描条目并重建派生索引。写入后调用；启动时调用一次。 */
   async refresh(): Promise<void> {
+    if (this.batchDepth > 0) {
+      this.batchDirty = true
+      return
+    }
+    await this.refreshNow()
+  }
+
+  private async refreshNow(): Promise<void> {
     const { entries, issues } = await this.store.scan()
     this.entries = entries
     this.issues = issues
@@ -126,7 +163,9 @@ export class MemoryService {
       this.fts ??= FtsIndex.open(this.root)
       try {
         this.fts?.sync(entries)
-      } catch {
+      } catch (cause) {
+        // 静默永久降级到 L0 是"该搜到的搜不到"的典型来源，必须进告警面
+        this.ftsError = (cause as Error).message
         this.fts = null
       }
     }
@@ -198,7 +237,8 @@ export class MemoryService {
     }
     const ranked = rank(candidates, query, this.corpus)
     const threshold = this.config.retrieval.gateThreshold
-    return ranked.slice(0, Math.max(limit, ranked.length)).map((r) => ({ ...r, gated: query.trim() !== '' && r.score < threshold }))
+    // 旧实现是 Math.max(limit, ranked.length)：limit 永远大于等于总条数 → 形同虚设。
+    return ranked.slice(0, Math.max(0, limit)).map((r) => ({ ...r, gated: query.trim() !== '' && r.score < threshold }))
   }
 
   /** 目录层的紧凑视图，供 memory_recall 无 query 时使用 */
@@ -476,10 +516,25 @@ export class MemoryService {
 
   private lastCwd: string | undefined
 
+  /**
+   * 会话级缓存清理。throttles / snapshots / catalog 都按 session key 累积，
+   * 长跑进程不清理就是无界内存增长。宿主没有稳定的 session-end 事件契约，
+   * 所以由调用方在会话切换/结束时调用，并辅以容量上限兜底（inject.ts）。
+   */
+  dropSession(sessionKey: string): void {
+    this.throttles.delete(sessionKey)
+    this.snapshots.drop(sessionKey)
+  }
+
+  /** 注册期失败要能被 memory_status / 面板看到，而不是只留一行日志 */
+  noteRegistrationFailure(message: string): void {
+    if (!this.registrationFailures.includes(message)) this.registrationFailures.push(message)
+  }
+
   throttleFor(sessionKey: string): Throttle {
     let throttle = this.throttles.get(sessionKey)
     if (!throttle) {
-      throttle = new Throttle(this.config.inject.fullEvery, this.config.inject.slimEvery)
+      throttle = new Throttle(FULL_EVERY, SLIM_EVERY, this.config.inject.throttle)
       this.throttles.set(sessionKey, throttle)
     }
     return throttle
@@ -522,6 +577,12 @@ export class MemoryService {
   }
   private buildAlerts(): Alert[] {
     const alerts: Alert[] = []
+    for (const failure of this.registrationFailures) {
+      alerts.push({ level: 'error', code: 'registration-failed', message: failure })
+    }
+    if (this.ftsError) {
+      alerts.push({ level: 'warn', code: 'fts-unavailable', message: `FTS5 index disabled, recall fell back to L0: ${this.ftsError}` })
+    }
     for (const issue of this.issues.slice(0, 5)) {
       alerts.push({ level: 'error', code: 'entry-invalid', message: `${issue.rel}: ${issue.message}` })
     }

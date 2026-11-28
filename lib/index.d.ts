@@ -10,13 +10,10 @@ interface MemoryConfig {
     recallChars: number;
     globChars: number;
     maxShareOfRequest: number;
-    whiteboardChars: number;
   };
   inject: {
     enabled: boolean;
-    fullEvery: number;
-    slimEvery: number;
-    showTurnTail: boolean;
+    throttle: boolean;
   };
   ingest: {
     writeMode: WriteMode;
@@ -26,39 +23,26 @@ interface MemoryConfig {
     dailyLlmCalls: number;
     burstThreshold: number;
     requireEvidence: boolean;
+    cooldownMinutes: number;
   };
   retrieval: {
     backend: 'l0' | 'l1' | 'auto';
-    vectorEnabled: boolean;
     gateThreshold: number;
     recallLimit: number;
   };
   curator: {
     enabled: boolean;
-    scheduleTime: string;
-    consolidateEverySessions: number;
-    promoteMinHits: number;
     episodeTtlDays: number;
     archiveAfterDays: number;
   };
   portability: {
     projections: Record<string, boolean>;
-    importOnFirstRun: boolean;
-    syncTransport: 'none' | 'git' | 'zip' | 'remote';
-    syncConflictPolicy: 'ask' | 'prefer-local' | 'prefer-remote';
   };
   privacy: {
     sensitiveTopics: boolean;
     piiScan: boolean;
-    sharePii: boolean;
-    auditKeepDays: number;
   };
   toolSurface: 'minimal' | 'standard';
-  advanced: {
-    snapshotKeep: number;
-    indexRebuildOnStart: boolean;
-    shadowRetrieval: boolean;
-  };
 }
 //#endregion
 //#region src/host/types.d.ts

@@ -50,7 +50,10 @@ export function registerHttp(ctx: HostContext, api: MemoryService, nonce: string
     const offset = Number(query.get('offset') ?? '0')
     const hits = q ? api.search(q, { limit: Number.MAX_SAFE_INTEGER, kind }) : null
     const pool = hits
-      ? hits.filter((h) => !h.gated).map((h) => ({ ...summaryOf(h.entry), score: h.score, why: h.why }))
+      ? hits
+          .filter((h) => !h.gated)
+          .filter((h) => (scope ? h.entry.meta.scope === scope : true))
+          .map((h) => ({ ...summaryOf(h.entry), score: h.score, why: h.why }))
       : api
           .list()
           .filter((e) => (kind ? e.meta.kind === kind : true) && (scope ? e.meta.scope === scope : true))
@@ -141,7 +144,13 @@ function summaryOf(entry: Entry) {
   }
 }
 
-/** 同源 + 内容类型 + 一次性 nonce。nonce 防同源页面里的其他脚本误触写操作。 */
+/**
+ * 同源 + 内容类型 + 一次性 nonce。
+ *
+ * nonce 的真实威胁模型要写清楚：它**只防同源页面里的其他脚本误触写操作**，
+ * 不防同源 XSS——`GET /general-memory/nonce` 会把 nonce 交给任何同源调用方。
+ * 真正的认证/授权由宿主的 cookie + Origin 信任链负责，这里不做第二套。
+ */
 export function guard(req: WebRequest, res: WebResponse, mutating: boolean, nonce: string): boolean {
   const site = headerOf(req, 'sec-fetch-site')
   if (site === 'cross-site') {
@@ -153,7 +162,8 @@ export function guard(req: WebRequest, res: WebResponse, mutating: boolean, nonc
     try {
       const url = new URL(origin)
       const host = headerOf(req, 'host') ?? ''
-      if (host && url.host !== host) {
+      // 旧实现是 `if (host && ...)`：缺 Host 头就整段跳过，等于把校验交给攻击者。
+      if (!host || url.host !== host) {
         send(res, 403, { error: 'cross-origin' })
         return true
       }

@@ -44,7 +44,7 @@ dsh 插件在物理上必须分成两个独立的模块，分别运行在两个 
 | `index` | 从 frontmatter 反向生成 `INDEX.md` / `PROFILE.md` / `GENEALOGY.md` / `graph.jsonl` / `index.json`；增量重建（content-hash 跳过未变） | — | 索引缺失时全量重建（启动即自愈） |
 | `recall` | 三级披露渲染、L0/L1/L2 检索、相关度门控、预算裁剪、**逐字节幂等快照** | `ctx.systemPrompt`、`agent/pre-step` | 检索后端不可用 → 降到 L0 纯文件扫描 |
 | `ingest` | 候选抽取、来源分级、相似检索、`ADD/UPDATE/INVALIDATE/NOOP` 决策、审计 | `ctx.llm`（可选）、`session/event` | 无 LLM → 只做规则抽取 + 落 `episode`，不自动晋升 |
-| `curator` | 后台固化：合并、重写画像、热度晋升、冷条目归档、快照、doctor 体检 | `ctx.schedule`（可选）、timer | 定时不可用 → 仅在空闲与阈值触发 |
+| `curator` | 固化：合并、重写画像、热度晋升、冷条目归档、快照、doctor 体检 | 面板按钮 / HTTP 路由（显式触发） | `curator.enabled=false` → 直接返回；无后台定时器 |
 | `bridge` | 导入器（31 种来源：Claude Code / Codex / Qoder / Gemini CLI / Qwen Code / iFlow / Cursor / Windsurf / Cline / Roo / Copilot / Augment / Kiro / SpecStory / Continue / Junie / Aider / OpenCode / CherryStudio / OneVium / dsh 及其前作 / 通用目录与对话）、投影器（6 种目标）、跨设备同步、快照/恢复 | — | 单个导入器失败不影响其余（逐源隔离） |
 | `api` | `MemoryApi` 接口，Host 侧唯一对外契约 | — | — |
 | `tools` | 6 个模型可见工具 | `ctx.tools` | 工具面可按 config 降级到 3 个（minimal） |
@@ -124,7 +124,7 @@ api.* → store/index/recall/bridge → JSON 响应
 | 跨会话回忆 | `ctx.sessionQuery.searchEvents()` / `traceSession()` | ⚠️ **web profile 默认被 `openAt: never` 关掉**（不是"可能没挂载"，是明确禁用）→ 必须 `ctx.get('sessionQuery')` 可选注入，拿不到就退化到只用我们自己的记忆文件 |
 | token 计量 | `ctx.tokenMeter.measure(session, requestHeader)` / `estimateMessage(msg)` | replay-based、确定性、零模型调用；面板预算水位的真实数据源 |
 | 后台离线推理 | `ctx.llm.stream(…)` | **不要**像前作那样开 `danger-full-access` 父会话 + subagent |
-| 定时固化 | `ctx.setInterval` / `dsh-schedule`（cron + IANA 时区） | 定时器必须用 ctx 上的（disposal-aware） |
+| 定时固化 | **未实现**（0.4.1 起不再宣称） | 若将来加，必须用 ctx 上的 disposal-aware timer |
 | 持久 KV（可选） | `ctx.storageDomain.open(defineDomain({name, version, layout:'per-record', tables:{…}}))` | 只用于 `.cache/` 里的派生状态（设备位点、outbox），**不用于记忆条目本身** |
 | HTTP 路由 | `ctx.webServer.register({kind:'exact', path:'/general-memory/x', handler})` | 面板通信 |
 | 设置表单 | 导出 `Config`（schemastery，与 interface 同名）→ 官方设置页**自动生成表单** | ⚠️ `ctx.settings.register(namespace, schema)` **不存在**；程序化写用 `ctx.settings.update(ns, patch, expectedRevision?)` / `mutate()`，变更广播 `settings/document-updated(ns, revision)` |
@@ -160,7 +160,7 @@ api.* → store/index/recall/bridge → JSON 响应
 | 风险 | 对策 |
 |---|---|
 | 并发写坏文件 | 条目级文件（一条一文件）+ 临时文件 + fsync + 原子 rename + 父目录 fsync；不存在"两个进程改同一个文件"的常态 |
-| 重复固化 / 重复后台任务 | 心跳选主：`.cache/heartbeat.json` 写 `{pid, heartbeatAt, instanceCount}`，只有 leader 跑 curator（对标前作 `polling-heartbeat.json`） |
+| 重复固化 / 重复后台任务 | 无后台任务也无需选主：固化是显式动作；`curator` 内部用 `api.batch()` 把 N 次重建收敛成一次 |
 | 索引并发重建 | 单写者锁 + 内容哈希增量（只重算受影响段落） |
 | 跨进程变更通知 | dsh `domain/changed` 事件**仅进程内**（官方记录的已知限制）→ 面板用 HTTP 轮询 + 文件 mtime 指纹检测，不假设推送 |
 | 自身写入触发 watcher | 写入豁免表：记住自己刚写的 path+size+mtime，watcher 命中即跳过（对标前作「自身写入豁免」） |

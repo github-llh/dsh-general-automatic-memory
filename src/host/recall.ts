@@ -39,9 +39,14 @@ function isActive(entry: Entry): boolean {
   return entry.meta.temporal.invalidatedAt === null
 }
 
-function byRank(a: Entry, b: Entry): number {
-  const heat = b.meta.stats.heat - a.meta.stats.heat
-  if (heat !== 0) return heat
+/**
+ * 注入文本内的排序**只能是稳定键**。
+ *
+ * 早期版本按 `stats.heat` 排：而 heat 每次召回都会变，于是"记忆被用到"会重排
+ * 常驻层与目录层，system prompt 随之改变——正好击穿本插件自己声称保护的前缀缓存（P4）。
+ * heat 现在只用于 memory_recall 的结果排序（不进注入面）。
+ */
+function byStable(a: Entry, b: Entry): number {
   return a.meta.id < b.meta.id ? -1 : a.meta.id > b.meta.id ? 1 : 0
 }
 
@@ -83,7 +88,7 @@ export function renderAlwaysLayer(entries: Entry[], maxChars: number): string {
 function pick(entries: Entry[], kind: string): Entry[] {
   return entries
     .filter((e) => isActive(e) && e.meta.kind === kind && e.meta.activation === 'always')
-    .sort(byRank)
+    .sort(byStable)
 }
 
 /**
@@ -107,7 +112,7 @@ export function renderCatalogLayer(
       const ka = KIND_ORDER.indexOf(a.meta.kind)
       const kb = KIND_ORDER.indexOf(b.meta.kind)
       if (ka !== kb) return ka - kb
-      return byRank(a, b)
+      return byStable(a, b)
     })
 
   const counts = new Map<string, number>()
@@ -138,7 +143,7 @@ function renderGlobLayer(entries: Entry[], maxChars: number): string {
   if (entries.length === 0) return ''
   const lines: string[] = ['[与当前文件相关的记忆]']
   let used = lines[0]!.length + 1
-  for (const entry of entries.sort(byRank)) {
+  for (const entry of entries.sort(byStable)) {
     const line = `- ${entry.meta.title} — ${entry.meta.summary} ${entry.meta.id}`
     if (used + line.length + 1 > maxChars) break
     lines.push(line)
@@ -249,12 +254,19 @@ export class Throttle {
   constructor(
     private readonly fullEvery: number,
     private readonly slimEvery: number,
+    /** false = 永不返回 slim，注入文本只在内容变化时改变（默认，保护 P4） */
+    private readonly enabled = true,
   ) {}
 
   next(opts: { ready: boolean; humanPresent: boolean }): InjectMode {
     if (!opts.ready) return 'cold'
     this.sinceFull++
     this.sinceAny++
+    if (!this.enabled) {
+      this.sinceFull = 0
+      this.sinceAny = 0
+      return opts.humanPresent ? 'human' : 'full'
+    }
     if (opts.humanPresent) {
       this.sinceFull = 0
       this.sinceAny = 0

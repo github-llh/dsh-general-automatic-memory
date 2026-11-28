@@ -2,7 +2,7 @@ import { cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { isoNow, ulid } from './model.js'
-import { resolveInRoot } from './files.js'
+import { assertRealInside, resolveInRoot } from './files.js'
 import { DIRS } from './paths.js'
 
 /**
@@ -20,9 +20,28 @@ export interface SnapshotInfo {
 
 const EXCLUDE = new Set([DIRS.cache, 'snapshots', DIRS.sync])
 
+/**
+ * 快照目录名白名单。
+ *
+ * `label` 来自 HTTP query（diff/restore）与内部常量，直接 `path.join` 会允许
+ * `../../` 穿越：diff 能读任意 manifest，restore 能把任意文件拷进记忆根。
+ * 只接受字母/数字/汉字与 `. _ -`。
+ */
+const LABEL_PATTERN = /^[\p{L}\p{N}._-]{1,80}$/u
+
+export function assertSnapshotLabel(label: string): string {
+  if (!LABEL_PATTERN.test(label)) throw new Error(`invalid snapshot label: ${label.slice(0, 40)}`)
+  return label
+}
+
+/** 快照目录的绝对路径（已过 label 白名单与 root 归属校验） */
+function snapshotDir(root: string, label: string): string {
+  return resolveInRoot(root, path.posix.join('snapshots', assertSnapshotLabel(label)))
+}
+
 export async function createSnapshot(root: string, label: string): Promise<SnapshotInfo> {
   const id = `${isoNow().replace(/[:.]/g, '-')}__${label}-${ulid().slice(-4).toLowerCase()}`
-  const target = resolveInRoot(root, path.posix.join('snapshots', id))
+  const target = snapshotDir(root, id)
   await mkdir(target, { recursive: true })
 
   let files = 0
@@ -98,7 +117,7 @@ interface ManifestEntry {
 }
 
 async function readManifest(root: string, label: string): Promise<Map<string, ManifestEntry>> {
-  const text = await readFile(path.join(root, 'snapshots', label, 'manifest.jsonl'), 'utf8').catch(() => '')
+  const text = await readFile(path.join(snapshotDir(root, label), 'manifest.jsonl'), 'utf8').catch(() => '')
   const map = new Map<string, ManifestEntry>()
   for (const line of text.split('\n')) {
     if (!line.trim()) continue
@@ -143,9 +162,10 @@ export async function restoreSnapshot(
   let restored = 0
   for (const rel of selected) {
     if (rel.split('/')[0] === 'snapshots') continue
-    const from = path.join(root, 'snapshots', label, rel)
+    const from = resolveInRoot(root, path.posix.join('snapshots', assertSnapshotLabel(label), rel))
     const to = resolveInRoot(root, rel)
     try {
+      await assertRealInside(root, to)
       await mkdir(path.dirname(to), { recursive: true })
       await cp(from, to)
       restored++

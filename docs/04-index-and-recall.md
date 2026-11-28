@@ -9,7 +9,7 @@
 | 级 | 内容 | 何时进上下文 | 成本 | 谁决定 |
 |---|---|---|---|---|
 | **L-A 常驻层** | `persona/PROFILE.md` 精简版 + 高优 `feedback` + `preference` 紧凑表 | **每个请求都在** | **≤2 KB 字符（硬）** | 插件（`activation: always`） |
-| **L-B 目录层** | `INDEX.md` 的紧凑目录：`kind → title + summary`，**不含正文** | 每个请求都在，但按节流规则给完整版/精简版 | **≤400 token（硬）** | 插件 |
+| **L-B 目录层** | `INDEX.md` 的紧凑目录：`kind → title + summary`，**不含正文** | 每个请求都在（`inject.throttle=true` 时按节流给完整版/精简版） | **≤400 token（硬）** | 插件 |
 | **L-C 全文层** | 条目正文、episode 原文、archive | **只在被点名时** | 按需 | **模型**（调工具）或 glob 命中 |
 
 **关键洞察（来自 Claude Code 的实测做法）**：目录层的作用不是"把记忆塞进去"，而是**让模型知道自己知道什么**，从而主动去调 `memory_recall` / `memory_read`。只把 `filename + description` 交给模型、让它自己挑最多 5 个文件读全文——这条路用模型的语义能力替代了向量库，零基础设施、零索引漂移、完全可解释。Anthropic 的 memory tool 更是**明确不提供 ranked retrieval**，官方推荐做法就是「建目录 → 维护 index 文件 → 定期 review & consolidate」，"路径即检索键"。
@@ -130,13 +130,17 @@ function renderSnapshot(input: SnapshotInput): string {
 
 前作在这一点上做过正确的事，日志里能看到 `原样复读（本请求已定稿·逐字节幂等）` 这个状态；我们要把它从"实现细节"提升为"有测试守护的契约"——CI 里必须有一个测试：同一输入渲染 100 次，字节完全一致。
 
-## 6. 分层节流（对标前作的 tiered inject 四态）
+## 6. 分层节流（对标前作的 tiered inject 四态；**默认关闭**）
+
+> **默认 `inject.throttle = false`**：每轮都给完整目录层，注入文本只在记忆内容变化时改变，
+> P4 的"逐字节幂等"才真正成立。打开 `throttle` 后按下面的四态切换，代价是每 8 步
+> 重建一次前缀（这是 P4 的唯一例外，由用户显式选择）。
 
 | 状态 | 触发条件 | 注入内容 | 配置 |
 |---|---|---|---|
 | `cold` | 数据未就绪（首次启动、索引重建中） | 精简版（只有常驻层 + 一行"目录构建中"） | — |
-| `full` | 距上次完整版 ≥N 个模型请求 | 常驻层 + 完整目录层 | `throttle.fullEvery = 20` |
-| `slim` | 距上次投递 <M 个请求 | 常驻层 + glob 命中（目录层省略） | `throttle.slimEvery = 8` |
+| `full` | 距上次完整版 ≥20 次 | 常驻层 + 完整目录层 | 内部常量 20 |
+| `slim` | 距上次投递 <8 次 | 常驻层 + glob 命中（目录层省略） | 内部常量 8 |
 | `human` | 检测到真人输入（`user/message` 的 `source.kind === 'user'`） | **无条件完整版** | — |
 | `verbatim` | 指纹未变 | 原样复读 | — |
 

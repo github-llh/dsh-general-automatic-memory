@@ -1,13 +1,15 @@
 # dsh-general-automatic-memory
 
-> 通用自动记忆插件 · for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`， tested against **0.2.1-rc.2**）
+> 通用自动记忆插件 · for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`， tested against **0.2.2-rc.5**）
 
 一句话定位：**让任何 agent 工具都共享同一份「明文可编辑、可导入导出、可回滚恢复、自动分类分层」的长期记忆，并且为此付出的 token 成本恒定可控。**
 
-当前状态：**M0–M5 主体完成，已在真实 dsh 0.2.1-rc.2 完成冒烟（注入 / FTS5 / glob / LLM 兜底）**。
+当前状态：**M0–M5 主体完成，已在真实 dsh 0.2.2-rc.5 完成冒烟（注入 / FTS5 / glob / LLM 兜底）**。
+
+0.4.1 的审计整改：固化前强制快照且尊重 `curator.enabled`、召回 `limit` 生效、注入文本改稳定排序（不再因热度变化击穿前缀缓存）、快照 label 白名单、写路径真实路径校验、敏感词改词级、15 个零引用配置键删除、默认关闭节流与 LLM 兜底。
 
 ```
-typecheck ✓   build ✓ (host ~190 KB / client 52 KB)   bundle verify ✓ (只 require react)   tests 105/105 ✓
+typecheck ✓   build ✓ (host ~247 KB / client 423 KB)   bundle verify ✓ (只 require react)   tests 159/159 ✓
 ```
 
 | 里程碑 | 状态 | 说明 |
@@ -84,7 +86,7 @@ dsh web --patch /absolute/path/to/dsh-general-automatic-memory/dev.patch.yml
 
 ## 安全卸载（对应风险 R17）
 
-dsh 0.2.1-rc.2 上单个 client bundle 装载失败会导致**整个 Desktop 进程退出**（[discussion #10309](https://github.com/deepseek-ai/deepseek-harness/discussions/10309)，官方尚未回应）。万一遇到，**不需要 GUI**：
+dsh 0.2.x 上单个 client bundle 装载失败会导致**整个 Desktop 进程退出**（[discussion #10309](https://github.com/deepseek-ai/deepseek-harness/discussions/10309)，官方尚未回应）。万一遇到，**不需要 GUI**：
 
 ```bash
 dsh plugin --profile desktop remove dsh-general-automatic-memory   # CLI 卸载，不启动 Desktop
@@ -111,7 +113,7 @@ dsh plugin --profile desktop remove dsh-general-automatic-memory   # CLI 卸载�
 |---|---|---|
 | P1 | **明文文件是唯一真相源** | 一条记忆 = 一个 Markdown 文件 + YAML frontmatter。索引、FTS、向量、聚合视图全部是**可删除可重建的派生缓存** |
 | P2 | **用户能改，改了算数** | 所有条目人可直接编辑；`checksum` 检测手工改动；派生文件被手改时 doctor 提示回灌而不是静默覆盖 |
-| P3 | **注入成本恒定，不随记忆增长** | 常驻层硬预算 ≤2 KB，目录层 ≤400 token；超限触发后台固化，而不是静默截断或无限膨胀 |
+| P3 | **注入成本恒定，不随记忆增长** | 常驻层硬预算 ≤2 KB，目录层 ≤400 token；超限由 `memory_status`/面板提示并提供一键固化，而不是静默截断 |
 | P4 | **逐字节幂等，保护前缀缓存** | 同一请求内已定稿的注入文本原样复读；只有内容真变或 compaction 移除后才产出新快照 |
 | P5 | **来源决定可信度，可信度决定层级** | `tool-output` / `web-content` 只能落 `episode` 层，需热度晋升或用户确认才能升级为长期条目（防记忆投毒） |
 | P6 | **矛盾不删除，只失效** | bi-temporal：写 `invalidatedAt` + `supersededBy`，原件移入 `archive/`，支持时点回溯 |
@@ -127,7 +129,7 @@ dsh plugin --profile desktop remove dsh-general-automatic-memory   # CLI 卸载�
 | 自索引 | `INDEX.md` 由 frontmatter 反向生成，永不手写；硬上限 200 行 / 25 KB | [04](docs/04-index-and-recall.md) |
 | 省 token 召回 | 三级渐进披露（摘要常驻 → 目录可选 → 全文按需）+ 分级检索后端 L0/L1/L2 | [04](docs/04-index-and-recall.md) |
 | 自动写入 | 抽取 → 相似检索 → `ADD/UPDATE/INVALIDATE/NOOP` 决策 → 原子落盘 → 索引增量重建 → 审计 | [05](docs/05-write-pipeline.md) |
-| 后台固化 | 离线合并、重写画像、热度晋升、冷条目归档；每次固化前自动快照 | [05](docs/05-write-pipeline.md) |
+| 固化 | 合并近义、重写低质 summary、晋升重复主题、冷条目归档；**由面板按钮或 `/memory doctor` 显式触发**，固化前强制快照 | [05](docs/05-write-pipeline.md) |
 | 跨设备 | 追加式条目 + 内容哈希增量 + 设备位点；冲突走 LLM 语义合并 + 人工裁决 | [06](docs/06-portability.md) |
 | 可恢复 | 快照 / diff / 一键回滚 / doctor 体检 | [06](docs/06-portability.md) |
 | 插件页前端 | dsh 侧栏**一等主面板**（`sidebar.panellist` + `main` 同 id 配对），桌面 / 浏览器 / 手机同一份 bundle | [07](docs/07-plugin-ui.md) |
@@ -153,7 +155,7 @@ dsh plugin --profile desktop remove dsh-general-automatic-memory   # CLI 卸载�
 ## 技术基线（本地实证，非文档推断）
 
 ```
-dsh 运行时          0.2.1-rc.2   (dshBuildCommit 332895e0, update channel: nightly)
+dsh 运行时          0.2.2-rc.5   (Desktop 安装包; profile 内 @deepseek-ai/dsh 为依赖树版本，不等于运行时)
 Cordis              @deepseek-ai/cordis 4.0.5（随包附带完整 src/*.ts，是唯一有真类型的层）
 Node / pnpm         24.21.0 / 11.28.5
 React（浏览器基线）  18.3.x

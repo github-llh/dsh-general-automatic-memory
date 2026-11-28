@@ -24,8 +24,51 @@ export function registerInjection(ctx: HostContext, api: MemoryService, config: 
   // --- 常驻层 -------------------------------------------------------------
   let alwaysText = ''
   let alwaysDispose: (() => void) | null = null
-  /** 每个会话的目录层文本；由 pre-step 计算，由动态 context 读取 */
+  /**
+   * 目录层文本的投递。
+   *
+   * 宿主 `AssembleContext` 的公开类型只有 `{ scope?, signal? }`——没有 `agent`，
+   * 所以早期实现里的 `catalogBySession.get(agentSessionKey(context.agent))` 依赖的是
+   * 未声明的运行时字段，两侧都退化到 'default' 才"碰巧"生效（多会话会串味）。
+   * 现在按优先级投递：`scope`（精确）→ 该会话键 → 最近一次 pre-step 的文本（保底）。
+   */
   const catalogBySession = new Map<string, string>()
+  const catalogByScope = new Map<string, string>()
+  let catalogFallback = ''
+
+  /** 会话级 Map 的容量上限：宿主没有稳定的 session-end 事件，用 LRU 兜住长跑内存 */
+  const SESSION_CACHE_LIMIT = 64
+  const rememberSession = <T>(map: Map<string, T>, key: string, value: T): void => {
+    map.delete(key)
+    map.set(key, value)
+    while (map.size > SESSION_CACHE_LIMIT) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      map.delete(oldest)
+    }
+  }
+
+  const rememberCatalog = (key: string, scope: string | undefined, text: string): void => {
+    if (text.length > 0) {
+      rememberSession(catalogBySession, key, text)
+      if (scope) rememberSession(catalogByScope, scope, text)
+    } else {
+      catalogBySession.delete(key)
+      if (scope) catalogByScope.delete(scope)
+    }
+    catalogFallback = text
+  }
+
+  const catalogFor = (context: unknown): string => {
+    const scope = scopeKeyOf(context)
+    if (scope) {
+      const scoped = catalogByScope.get(scope)
+      if (scoped !== undefined) return scoped
+    }
+    const bySession = catalogBySession.get(agentSessionKey((context as { agent?: unknown } | undefined)?.agent))
+    if (bySession !== undefined) return bySession
+    return catalogFallback
+  }
   // 注册期能力不能在 apply 时假设服务已就绪；等 systemPrompt 激活后再接常驻层。
   // 目录层（agent/pre-step）只依赖核心事件，不跟着一起等。
   let systemPrompt: HostContext['systemPrompt']
@@ -52,21 +95,20 @@ export function registerInjection(ctx: HostContext, api: MemoryService, config: 
     systemPrompt?.context({
       name: 'general-memory-catalog',
       order: 901,
-      text: (context) => catalogBySession.get(agentSessionKey((context as { agent?: unknown })?.agent)) ?? '',
-      required: false,
+      text: (context) => catalogFor(context),
     })
     syncAlwaysLayer()
   })
 
   // --- 会话事件：真人到场检测 + compaction 后重排节流 ----------------------
-  const humanPending = new Set<string>()
+  const humanPending = new Map<string, true>()
   /** 最近被工具触碰过的文件路径，按会话保留最近 20 个，用于 activation=glob 匹配 */
   const touched = new Map<string, string[]>()
   if (typeof ctx.on === 'function') {
     disposers.push(
       ctx.on('session/event', ((session: unknown, event: SessionEvent) => {
         const key = sessionKeyOf(session)
-        if (event?.type === 'user/message' && isUserMessage(event)) humanPending.add(key)
+        if (event?.type === 'user/message' && isUserMessage(event)) rememberSession(humanPending, key, true)
         // compaction 会移除已注入的 durable 快照 → 下一次必须给完整版
         if (event?.type === 'compaction/start' || event?.type === 'compaction/end') api.throttles.get(key)?.reset()
         if (event?.type === 'turn/end') {
@@ -76,7 +118,7 @@ export function registerInjection(ctx: HostContext, api: MemoryService, config: 
         }
         if (event?.type === 'tool/call') {
           const paths = extractTouchedPaths(event)
-          if (paths.length > 0) touched.set(key, [...(touched.get(key) ?? []), ...paths].slice(-20))
+          if (paths.length > 0) rememberSession(touched, key, [...(touched.get(key) ?? []), ...paths].slice(-20))
         }
       }) as never) as () => void,
     )
@@ -116,8 +158,7 @@ export function registerInjection(ctx: HostContext, api: MemoryService, config: 
         const catalog = snapshot.chars.always > 0
           ? snapshot.text.slice(snapshot.chars.always).replace(/^\n+/, '')
           : snapshot.text
-        if (catalog.length > 0) catalogBySession.set(key, catalog)
-        else catalogBySession.delete(key)
+        rememberCatalog(key, scopeKeyOf(payload.agent), catalog)
 
         // 注入占比遥测（面板预算水位的数据源）。
         // 只在真正注入了内容且不是 slim 态时测量：tokenMeter.measure 会克隆整条
@@ -137,7 +178,30 @@ export function registerInjection(ctx: HostContext, api: MemoryService, config: 
   return () => {
     for (const dispose of disposers) dispose()
     alwaysDispose?.()
+    catalogBySession.clear()
+    catalogByScope.clear()
+    catalogFallback = ''
+    touched.clear()
+    humanPending.clear()
+    for (const key of [...api.throttles.keys()]) api.dropSession(key)
   }
+}
+
+/**
+ * `scope` 可能是字符串，也可能是 Cordis 的 ScopeKey 对象；两种都认。
+ * 取不到就返回 undefined，由上层走会话键/最近文本兜底。
+ */
+function scopeKeyOf(value: unknown): string | undefined {
+  const label = (scope: unknown): string | undefined => {
+    if (typeof scope === 'string' && scope.length > 0) return scope
+    if (scope && typeof scope === 'object') {
+      const key = (scope as { key?: unknown }).key
+      if (typeof key === 'string' && key.length > 0) return key
+    }
+    return undefined
+  }
+  return label((value as { scope?: unknown } | undefined)?.scope)
+    ?? label((value as { ctx?: { scope?: unknown } } | undefined)?.ctx?.scope)
 }
 
 interface SessionEvent {

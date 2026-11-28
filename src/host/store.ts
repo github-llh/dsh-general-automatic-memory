@@ -1,7 +1,7 @@
 import { rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import yaml from 'js-yaml'
-import { ensureDir, listSubdirs, readTextFile, resolveInRoot, walkMarkdown, writeFileAtomic } from './files.js'
+import { assertRealInside, ensureDir, listSubdirs, readTextFile, resolveInRoot, walkMarkdown, writeFileAtomic } from './files.js'
 import { FrontmatterError, parseFrontmatter, serializeEntry } from './frontmatter.js'
 import { checksumOf, isoNow, normalizeBody, ulid, type Entry, type Frontmatter, type Kind } from './model.js'
 import { DIRS, ENTRY_DIRS, MANIFEST_NAME, SCHEMA_VERSION } from './paths.js'
@@ -46,6 +46,8 @@ export interface NewEntryInput {
   origin?: string
   importedFrom?: string
   expiresAt?: string | null
+  /** 门控判定：PII / 可共享性必须随条目一起落盘，而不是只存在于待确认队列里 */
+  privacy?: { pii: boolean; sensitive: boolean; shareable: 'team' | 'none' }
   id?: string
   now?: string
 }
@@ -274,7 +276,7 @@ export class MemoryStore {
       },
       stats: { revisions: 1, hits: 0, lastUsedAt: null, heat: 0 },
       links: { relates: [], derivedFrom: [], conflictsWith: [] },
-      privacy: { pii: false, sensitive: false, shareable: 'none' },
+      privacy: input.privacy ?? { pii: false, sensitive: false, shareable: 'none' },
       checksum: checksumOf(body),
     }
   }
@@ -283,7 +285,10 @@ export class MemoryStore {
     const normalized = normalizeBody(body)
     const rel = this.relFor(meta.kind, meta.scope, meta.project, meta.id)
     const stamped: Frontmatter = { ...meta, checksum: checksumOf(normalized) }
-    await writeFileAtomic(resolveInRoot(this.root, rel), serializeEntry(stamped, normalized))
+    const abs = resolveInRoot(this.root, rel)
+    // 字符串前缀挡不住 root 内的符号链接：真实落盘前再校验一次
+    await assertRealInside(this.root, abs)
+    await writeFileAtomic(abs, serializeEntry(stamped, normalized))
     // 自身写入：抬世代 + 直接把定稿条目入缓存，下一次扫描零读取
     this.writeEpochs.set(rel, ++this.writeEpoch)
     try {
@@ -337,8 +342,12 @@ export class MemoryStore {
 
   private async moveToArchive(meta: Frontmatter, body: string, activeRel: string, now: string): Promise<string> {
     const rel = path.posix.join(DIRS.archive, now.slice(0, 4), `${meta.id}.md`)
-    await writeFileAtomic(resolveInRoot(this.root, rel), serializeEntry(meta, body))
-    await rm(resolveInRoot(this.root, activeRel), { force: true })
+    const target = resolveInRoot(this.root, rel)
+    await assertRealInside(this.root, target)
+    await writeFileAtomic(target, serializeEntry(meta, body))
+    const source = resolveInRoot(this.root, activeRel)
+    await assertRealInside(this.root, source)
+    await rm(source, { force: true })
     this.forget(activeRel)
     return rel
   }
@@ -348,7 +357,9 @@ export class MemoryStore {
     const deleted: string[] = []
     const entry = await this.get(id)
     if (entry) {
-      await rm(resolveInRoot(this.root, entry.rel), { force: true })
+      const abs = resolveInRoot(this.root, entry.rel)
+      await assertRealInside(this.root, abs)
+      await rm(abs, { force: true })
       this.forget(entry.rel)
       deleted.push(entry.rel)
     }

@@ -157,7 +157,7 @@ dsh 的插件安装器在 profile 目录里执行 `pnpm add <spec>`，而 profil
 
 前作有 **159 个配置键**，其中大量是实现细节外泄（`jsDecideDeltaExp: 0.01`、`dayBoundaryMinutes: 450`、`autoArchiveCheckMin: 60`、`teamDerivedDebounceMs: 2000`）。用户面对 159 个键的结果是**一个都不改**，而且改错任何一个都可能出诡异行为。
 
-我们的目标：**≤40 键，7 组**，其余全部硬编码为经过论证的默认值。高级键集中在 `advanced.*` 一组并在 UI 里折叠。
+我们的目标：**≤30 键，7 组**，其余全部硬编码为经过论证的默认值。0.4.1 删掉了 15 个零引用键（白板预算、向量检索、定时固化、同步传输、审计保留期、快照保留数等），配置面从 38 键收到 26 键，`advanced.*` 整组移除。
 
 ### 4.2 完整 Config
 
@@ -259,7 +259,7 @@ export const Config: Schema<Config> = Schema.object({
 })
 ```
 
-共 **38 个键**。
+共 **26 个键**（0.4.1 起；删掉的都是没有消费点的键）。
 
 ### 4.3 schemastery 注意事项
 

@@ -48,8 +48,11 @@ export function apply(ctx: HostContext, config: MemoryConfig): void {
           try {
             fn()
           } catch (cause) {
-            // 注册失败曾因为 dsh-tools 要求 output.render 而被静默吞掉
-            ctx.logger?.warn?.(`[general-memory] ${label} registration failed: ${(cause as Error).message}`)
+            // 注册失败曾因为 dsh-tools 要求 output.render 而被静默吞掉：
+            // 除了日志，还要进 stats.alerts，用户才能在 memory_status / 面板看到缺了什么
+            const message = `${label} registration failed: ${(cause as Error).message}`
+            ctx.logger?.warn?.(`[general-memory] ${message}`)
+            api.noteRegistrationFailure(message)
           }
         }
         ctx.inject(['tools'], (scoped) => {
@@ -63,8 +66,10 @@ export function apply(ctx: HostContext, config: MemoryConfig): void {
           attempt('nonce', () => registerNonceRoute(scoped, nonce))
           attempt('features', () => registerFeatures(scoped, nonce, { api, ingestor, importer }))
         })
-        // 目录层只依赖核心事件，不能因为 systemPrompt 缺席而一起失效
-        disposers.push(registerInjection(ctx, api, merged), registerIngest(ctx, ingestor, merged))
+        // 目录层只依赖核心事件，不能因为 systemPrompt 缺席而一起失效；
+        // 但任何一处抛错都不该带走后面的 provide/stats
+        attempt('injection', () => disposers.push(registerInjection(ctx, api, merged)))
+        attempt('ingest', () => disposers.push(registerIngest(ctx, ingestor, merged)))
         // 暴露给其他插件（例如未来的团队同步插件），也让 cordis_inspect 能看到
         ctx.provide?.('generalMemory', api)
         const stats = await api.stats()

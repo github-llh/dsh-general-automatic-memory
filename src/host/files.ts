@@ -1,4 +1,4 @@
-import { open, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { lstat, open, mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { toPosix } from './paths.js'
 
@@ -16,6 +16,38 @@ export class PathEscapeError extends Error {
  * （`dsh-plugin-manager/README.md`: "installed Host code executes in-process outside the
  * workspace sandbox"），所以边界必须我们自己守。面板路由与工具入参都先过这里。
  */
+/**
+ * 写入前的真实路径校验：字符串前缀挡不住 root 内的符号链接。
+ *
+ * `resolveInRoot` 是同步热路径（扫描时每文件一次），所以这里做成**单独的一次性异步检查**，
+ * 只在真正落盘/删除/拷贝之前调用。解析最近存在的祖先，避免目标文件尚不存在时 ENOENT。
+ */
+export async function assertRealInside(root: string, abs: string): Promise<void> {
+  const realRoot = await realpath(root).catch(() => path.resolve(root))
+  const resolved = await realpathOfNearest(abs)
+  const rootWithSep = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep
+  const same = process.platform === 'win32' || process.platform === 'darwin'
+  const inside = same
+    ? resolved.toLowerCase() === realRoot.toLowerCase() || resolved.toLowerCase().startsWith(rootWithSep.toLowerCase())
+    : resolved === realRoot || resolved.startsWith(rootWithSep)
+  if (!inside) throw new PathEscapeError(abs)
+}
+
+async function realpathOfNearest(abs: string): Promise<string> {
+  let current = path.resolve(abs)
+  for (;;) {
+    try {
+      const real = await realpath(current)
+      const tail = path.relative(current, path.resolve(abs))
+      return tail ? path.join(real, tail) : real
+    } catch {
+      const parent = path.dirname(current)
+      if (parent === current) return path.resolve(abs)
+      current = parent
+    }
+  }
+}
+
 export function resolveInRoot(root: string, rel: string): string {
   const rootAbs = path.resolve(root)
   // 绝对路径也接受，但必须落在 root 内（面板传来的可能是完整路径）

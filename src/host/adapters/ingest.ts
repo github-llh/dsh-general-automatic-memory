@@ -27,11 +27,22 @@ export function registerIngest(ctx: HostContext, ingestor: Ingestor, config: Mem
   /** 本会话实际使用的模型；LLM 兜底抽取必须跟着会话走，不能猜默认值 */
   const sessionModels = new Map<string, { provider: string; model: string }>()
 
+  /** 会话级 Map 上限：宿主没有稳定的 session-end 事件，防止长跑内存无界 */
+  const SESSION_CACHE_LIMIT = 64
+  const cap = <T>(map: Map<string, T>, key: string): void => {
+    while (map.size > SESSION_CACHE_LIMIT) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined || oldest === key) break
+      map.delete(oldest)
+    }
+  }
+
   const bufferOf = (key: string): SessionBuffer => {
     let buffer = buffers.get(key)
     if (!buffer) {
       buffer = { turn: 0, users: [], assistants: [] }
       buffers.set(key, buffer)
+      cap(buffers, key)
     }
     return buffer
   }
@@ -76,6 +87,7 @@ export function registerIngest(ctx: HostContext, ingestor: Ingestor, config: Mem
         const model = config?.model
         if (typeof provider === 'string' && provider && typeof model === 'string' && model) {
           sessionModels.set(key, { provider, model })
+          cap(sessionModels, key)
         }
         return
       }
@@ -125,17 +137,26 @@ export function registerIngest(ctx: HostContext, ingestor: Ingestor, config: Mem
     }) as never) as () => void,
   )
 
-  // 待确认提议的超时清理（15s 未操作 → 静默 NOOP）
+  // 待确认提议的超时清理（15s 未操作 → 静默 NOOP）。
+  // 优先用宿主的 timer 服务（随 ctx 自动回收），拿不到再退回全局 setInterval。
   if (config.ingest.writeMode === 'suggest') {
-    const timer = setInterval(() => {
+    const timerService = ctx.get('timer') as { interval?: (fn: () => void, ms: number) => () => void } | undefined
+    const sweep = (): void => {
       void ingestor.sweepPending().catch(() => {})
-    }, 5000)
-    if (typeof timer === 'object' && timer !== null && 'unref' in timer) (timer as { unref(): void }).unref()
-    disposers.push(() => clearInterval(timer as unknown as ReturnType<typeof setInterval>))
+    }
+    if (typeof timerService?.interval === 'function') {
+      disposers.push(timerService.interval(sweep, 5000))
+    } else {
+      const timer = setInterval(sweep, 5000)
+      if (typeof timer === 'object' && timer !== null && 'unref' in timer) (timer as { unref(): void }).unref()
+      disposers.push(() => clearInterval(timer as unknown as ReturnType<typeof setInterval>))
+    }
   }
 
   return () => {
     for (const dispose of disposers) dispose()
+    buffers.clear()
+    sessionModels.clear()
   }
 }
 

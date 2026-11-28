@@ -8,19 +8,19 @@
 
 | 触发 | 挂载点 | 做什么 | 节流 |
 |---|---|---|---|
-| turn 结束 | `session/event` → `event.type === 'turn/end'` | 入队抽取本轮 user/assistant 消息 | cooldown 30 min（同项目） |
-| turn 将结束 | `agent/turn-stopping`（serial，可 `steer()`） | 最后一次抽取窗口 | — |
-| **compaction 前抢救** | `session/event` → `compaction/start` | 扫描将被压缩的消息，抽取候选落 `episode` | 无节流（不可逆操作前必须跑） |
-| compaction 摘要 | `session/event` → `compaction/summary` | 摘要本身落 `episode`，标 `source: model-inferred`、`confidence: low` | — |
-| 助手消息落定 | `session/event` → `assistant/message` | 提取"决策/结论"一行（不存长回复） | 批量 |
-| 工具结果 | `session/event` → `tool/result` | **只提取实体与关系**（谁负责什么、依赖什么），不提取内容作为事实 | 批量 |
-| 会话结束 | `session/event` → `session/end-seed` / `workspace/session-stop` |  flush 队列 + 生成项目白板 | — |
-| 空闲 | `agent/status === 'idle'`（**不 poll**，只在事件回调里读） | 跑一次轻量固化 | 距上次 ≥10 min |
-| 定时 | `dsh-schedule`（cron + IANA 时区）或 `ctx.setInterval` | 每日固化 + 归档 + 快照 | 默认 09:30 |
-| 文件变更 | 内存指纹表（`size:mtimeMs:写入世代`） | 用户手改了条目 → 只重读该文件、增量重建索引 | 自身写入抬世代，必定可见 |
-| 用户显式 | `/remember`、`memory_write`、面板编辑 | 立即处理，跳过队列 | — |
+| turn 结束 | `session/event` → `event.type === 'turn/end'` | 入队抽取本轮 user/assistant 消息 | `ingest.cooldownMinutes`（同项目，默认 30） |
+| compaction 前抢救 | `session/event` → `compaction/start` | 把将被压缩的消息抢救成 `episode` | 无节流（不可逆操作前必须跑） |
+| compaction 摘要 | `session/event` → `compaction/summary` | 摘要本身落 `episode` | — |
+| 助手消息落定 | `session/event` → `assistant/message` | 记录本轮结论行（不存长回复） | 批量 |
+| 工具调用 | `session/event` → `tool/call` | 只提取"被触碰的文件路径"，供 `activation=glob` 匹配；不提取内容作为事实 | 每会话保留最近 20 个 |
+| 模型选择 | `session/event` → `model/selection` / `request/header` | 记录本会话实际 provider/model，供 LLM 兜底使用 | — |
+| 用户显式 | `/remember`、`memory_write`、面板编辑 | 立即处理，跳过冷却 | — |
+| 固化 | 面板「固化」按钮 / `POST /general-memory/consolidate` | 合并近义、重写 summary、晋升重复主题、冷条目归档 | **无后台定时任务**；命中 `curator.enabled=false` 时直接返回 |
+| 文件变更 | 内存指纹表 `size:mtimeMs:写入世代` | 用户手改条目 → 下次 `refresh` 只重读该文件 | 自身写入抬世代，必定可见 |
 
-**为什么不做心跳轮询**：官方 `practices.md` 原文 *"Do not poll `agent/status`. `whenIdle()` does not mean one follow-up finished."* 前作有 `polling-heartbeat.json` + `awayMinutes: 60` + `unattendedAutoHours: ["22:00-08:00"]` 一整套轮询/在场检测。我们保留"多进程心跳"（那是并发选主必需的），但**不用轮询做触发**。
+> 早期版本文档还列过 `agent/turn-stopping`、`agent/status idle`、`dsh-schedule`、`session/end-seed`、`workspace/session-stop`、`tool/result` 六个触发点：它们在 0.4.1 里**没有实现**，已从本表删除。要加请先补代码再补文档。
+
+**为什么不做心跳轮询**：官方 `practices.md` 原文 *"Do not poll `agent/status`. `whenIdle()` does not mean one follow-up finished."* 前作有 `polling-heartbeat.json` + `awayMinutes: 60` + `unattendedAutoHours: ["22:00-08:00"]` 一整套轮询/在场检测。本插件**既不做轮询、也不做多进程选主**：固化是显式动作，每次执行前都落快照，重复点击最多多做一次快照，代价可接受；换来的是没有后台线程、没有隐藏写盘。
 
 ## 2. 候选抽取
 
@@ -41,16 +41,18 @@
 
 **只抽取用户消息与助手的结论行，不抽取助手的长回复**——对标 ChatGPT 的 Recent Conversation Content：只回灌用户消息（时间戳 + 话题），丢掉助手回复，因为助手输出可重新推导，用户输入才携带偏好信号。
 
-### 2.2 LLM 层（后台，受限预算）
+### 2.2 LLM 层（后台，受限预算；**默认关闭**）
 
-规则层没命中但本轮信息量大时，用一次离线推理抽取。**不要用会话 + subagent 做这件事**：前作在 `~/.dsh/aik_auto_memory_use` 建了一个 `permission: "danger-full-access"` 的父会话（标题「记忆中枢 #B10371」），所有后台任务作为 subagent 挂在下面，靠 `send_message` relay 结果回父会话。这套机制的代价是：权限过大、用户看不见、会话列表被污染、还多一整套 `workbenchLoopShort/Long`、`subagentGc*`、`epochToken` 状态机。
+`ingest.llmExtract` 默认 `false`：它会花用户自己的模型额度，属于应当显式开启的能力。
+打开后，规则层没命中但本轮信息量大时，用一次离线推理抽取，并按
+`ingest.dailyLlmCalls`（全局按天、持久化在 `.cache/ingest.json`、重启不清零）配额。**不要用会话 + subagent 做这件事**：前作在 `~/.dsh/aik_auto_memory_use` 建了一个 `permission: "danger-full-access"` 的父会话（标题「记忆中枢 #B10371」），所有后台任务作为 subagent 挂在下面，靠 `send_message` relay 结果回父会话。这套机制的代价是：权限过大、用户看不见、会话列表被污染、还多一整套 `workbenchLoopShort/Long`、`subagentGc*`、`epochToken` 状态机。
 
 我们的做法：
 
 ```ts
 // Host 侧直接调 LLM，不开会话、不要 danger-full-access
 const res = await ctx.llm.stream({
-  model: config.curator.model ?? currentSessionModel,
+  model: currentSessionModel, // 取本会话 model/selection，不猜默认模型
   messages: [{ role: 'user', content: EXTRACTION_PROMPT + transcriptExcerpt }],
   signal,
 })
@@ -141,7 +143,7 @@ user-stated / manual  >  feedback（用户纠正过）  >  model-inferred  >  to
 | 并发场景 | 对策 |
 |---|---|
 | 多进程写同一条目 | `expectedRev` 乐观锁：读时拿 `revisions`，写时比对，不符则重读重决策（不静默覆盖） |
-| 多进程同时固化 | `.cache/heartbeat.json` 选主（`{pid, heartbeatAt, instanceCount}`），只有 leader 跑 curator |
+| 多进程同时固化 | 固化是显式动作，不做选主；并发点击由文件写入的原子性保证不撕裂（可能多一份快照） |
 | 多设备同时写 | 条目级文件 + 唯一 id → 天然无文本冲突；语义冲突走 [06 §5](06-portability.md) 的 LLM 合并 |
 | 写入中断 | tmp 文件残留 → doctor 清理；rename 是原子的所以不存在半写状态 |
 | 索引与内容不一致 | 索引永远可从条目重建；启动时校验 `sourceRevisions`，不符则重建 |
@@ -167,7 +169,7 @@ user-stated / manual  >  feedback（用户纠正过）  >  model-inferred  >  to
 
 ### 7.2 固化的安全网
 
-1. **每次固化前自动快照**（`snapshots/<ts>__consolidate/`），失败或结果不满意可一键回滚
+1. **每次固化前自动快照**（`snapshots/<ts>__consolidate/`，已实现：`createSnapshot` 失败即中止固化），失败或结果不满意可一键回滚
 2. **合并即有损 → 必须可回溯**：新条目的 `links.derivedFrom` 指向被合并的双方，双方原文进 `archive/`（永不删）
 3. **LLM 合并失败 → 退回"整条原文归档"**，信息不丢（前作验证过的降级路径）
 4. **面板可见**：固化任务在面板"总览"里有进度、日志、本次合并/归档条数，可中止。这是对前作"隐藏工作台"的明确纠正

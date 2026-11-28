@@ -6572,12 +6572,14 @@ window.__ModuleLoader__.load({ id: "dsh-general-automatic-memory", factory: (req
 				const target = event.target;
 				const typing = target ? /^(input|textarea|select)$/i.test(target.tagName) || target.isContentEditable : false;
 				const mod = event.metaKey || event.ctrlKey;
-				if (mod && event.key.toLowerCase() === "k") {
+				const root = rootRef.current;
+				const inside = root ? root.contains(event.target) || root.contains(document.activeElement) : false;
+				if (mod && event.key.toLowerCase() === "k" && inside) {
 					event.preventDefault();
 					setPaletteOpen((open) => !open);
 					return;
 				}
-				if (!mod && event.key === "/" && !typing && !event.altKey) {
+				if (!mod && event.key === "/" && !typing && !event.altKey && inside) {
 					event.preventDefault();
 					setPaletteOpen(true);
 				}
@@ -9814,7 +9816,7 @@ window.__ModuleLoader__.load({ id: "dsh-general-automatic-memory", factory: (req
 		},
 		{
 			titleKey: "settings.groupAdvanced",
-			keys: ["toolSurface", "advanced"]
+			keys: ["toolSurface"]
 		}
 	];
 	function SettingsView(props) {
@@ -10267,9 +10269,9 @@ window.__ModuleLoader__.load({ id: "dsh-general-automatic-memory", factory: (req
 				api.pending().then((result) => setItems(result.items)).catch(() => {});
 			};
 			load();
-			const timer = window.setInterval(load, 1800);
+			const timer = window.setInterval(load, items.length > 0 ? 1800 : 3e4);
 			return () => window.clearInterval(timer);
-		}, []);
+		}, [items.length]);
 		const item = items[0];
 		if (!item) return null;
 		const decide = (target, action) => {
